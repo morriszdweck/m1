@@ -1,11 +1,17 @@
-// Finds a tool call in model output. Spark writes calls the way its chat template teaches:
+// Finds a tool call in model output. Nanbeige writes calls the way its chat template teaches:
 //
-//   <tool_call>shell<arg_key>command</arg_key><arg_value>ls ~/Desktop</arg_value></tool_call>
+//   <tool_call>
+//   <function=shell>
+//   <parameter=command>
+//   ls ~/Desktop
+//   </parameter>
+//   </function>
+//   </tool_call>
 //
 // The stream stops at </tool_call>, so the closing tag is usually missing.
-// As a fallback it also reads Qwen-style <function=…><parameter=…>, a pythonic
-// [shell(command="ls")] and JSON ({"name": "shell", "arguments": {...}}), so other
-// models from Hugging Face work too.
+// As a fallback it also reads <tool_call>name<arg_key>…</arg_key><arg_value>…</arg_value>
+// (Spark, GLM), a pythonic [shell(command="ls")] and JSON ({"name": "shell", "arguments":
+// {...}}), so other models from Hugging Face work too.
 
 const MARKERS = ["<tool_call>", "<|tool_call_start|>", "<function=", "<arg_key>"];
 
@@ -15,7 +21,7 @@ const MARKERS = ["<tool_call>", "<|tool_call_start|>", "<function=", "<arg_key>"
  * @returns {{text: string, call: {name: string, args: Record<string, unknown>} | null}}
  */
 export function parseToolCall(text, tools) {
-  for (const find of [findSpark, findXML, findPythonic, findJSON]) {
+  for (const find of [findXML, findSpark, findPythonic, findJSON]) {
     const found = find(text);
     if (!found) continue;
     const call = normalize(found.call, tools);

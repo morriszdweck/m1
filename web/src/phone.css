@@ -1220,7 +1220,7 @@
   .keyboard .menu {
     bottom: calc(var(--vv-bottom, 0px) + 10px);
   }
-  /* Menus with their own content, like the effort slider, keep their inside. */
+  /* Menus with their own content keep their inside. */
   .menu:not(:has(> .menu-item)) {
     padding: 8px;
   }

@@ -1,4 +1,4 @@
-// The message box: text and text files, the permissions menu, reasoning effort at the
+// The message box: text and text files, the permissions menu, the Think toggle at the
 // right, dictation through Parakeet 110M, and the project chin under a new chat.
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -9,7 +9,7 @@ import { errorToast, go, noteChat, part, toast, useStore } from "../store";
 import type { ApprovalMode, Attachment, Chat, Part } from "../types";
 import { touchFirst } from "../phone";
 import { DEVICE, cx } from "../util";
-import { EffortMenu } from "./EffortMenu";
+import { ThinkToggle } from "./ThinkToggle";
 import { ProjectPicker } from "./ProjectPicker";
 import { Menu, Spinner } from "./ui";
 
@@ -361,7 +361,7 @@ export function Composer({ chat, autoFocus }: { chat?: Chat; autoFocus?: boolean
               }))}
             />
             <div className="composer-spacer" />
-            <EffortMenu />
+            <ThinkToggle />
             <button
               className="round-btn ghost"
               onClick={startDictation}

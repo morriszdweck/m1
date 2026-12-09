@@ -1,6 +1,6 @@
-// Spark thinks inside <think> … </think> before it answers. Its chat template already
+// The brain thinks inside <think> … </think> before it answers. Its chat template already
 // opens <think>, so the reply usually starts mid-thought and only the close tag shows.
-// At Instant the template closes it instead, and the reply is all answer.
+// With Think off the template closes it instead, and the reply is all answer.
 
 const OPEN_ANY = /^\s*(?:<think>\s*)+/;
 const CLOSE_ANY = /<\/think>/;

@@ -40,7 +40,7 @@ function scrollState() {
 /** Whether a touch started on something that moves sideways by itself. */
 function ownsSideways(el: Element | null) {
   for (; el && el !== document.body; el = el.parentElement) {
-    if (el.matches("input, textarea, select, .effort-track, .menu, .modal-backdrop, .welcome-ideas, .filters")) return true;
+    if (el.matches("input, textarea, select, .menu, .modal-backdrop, .welcome-ideas, .filters")) return true;
     if (el.scrollWidth > el.clientWidth + 1 && /auto|scroll/.test(getComputedStyle(el).overflowX)) return true;
   }
   return false;
@@ -193,7 +193,7 @@ function lockPage() {
         const dy = Math.abs(e.touches[0].clientY - at.y);
         if (!dx && !dy) return;
         // Sliders, pickers and the effort slider handle their own drags.
-        allow = !!target?.closest('input[type="range"], select, .effort-track') || canScroll(target, dy >= dx ? "y" : "x");
+        allow = !!target?.closest('input[type="range"], select') || canScroll(target, dy >= dx ? "y" : "x");
       }
       if (!allow && e.cancelable) e.preventDefault();
     },

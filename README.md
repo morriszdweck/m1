@@ -1,10 +1,10 @@
 # M1
 
-A private AI agent for your Mac or Linux computer that runs **Spark X2.6 4B** entirely on your computer, with a clean web interface in your browser.
+A private AI agent for your Mac or Linux computer that runs **Nanbeige4.3 3B** entirely on your computer, with a clean web interface in your browser.
 
 - **Chat** with full Markdown: tables, code with highlighting and copy buttons, math, task lists.
 - **Does things on your computer**: runs commands, reads and writes files, searches and reads the web, opens apps and links, sets reminders, uses the clipboard, and clicks around websites with [Betterwright](https://www.npmjs.com/package/betterwright).
-- **Thinks as hard as you ask**: the effort slider beside the message box picks **Instant** (answers straight away), **Medium** (thinks briefly) or **High** (thinks it through). The reasoning stays folded away; tap it to read it.
+- **Thinks when you want it to**: the **Think** toggle beside the message box turns reasoning on (it thinks before it answers) or off (it answers straight away). The reasoning stays folded away; tap it to read it.
 - **Text in, text out**: attach text files and documents (PDF, Word, code, CSV and more). No voice or pictures.
 - **Three safety modes**: *Ask for Approval*, *Approve for Me* and *Full Auto*. Approve for Me needs the [Auto 150M](https://huggingface.co/ProCreations/auto-150m-3) classifier, which approves safe actions and asks you about the rest; picking it downloads Auto 150M first. Commands that could wipe data always ask.
 - **Choose project**: the button under the message box ties a chat to one folder. The agent then works only there: file tools refuse paths outside it, and shell commands run in a sandbox that can write only inside the folder and can't read the rest of your home folder (`sandbox-exec` on macOS, [bubblewrap](https://github.com/containers/bubblewrap) on Linux; without bubblewrap, commands that name a path outside the folder are refused and every command asks you first). Recent projects are one click away.
@@ -65,26 +65,26 @@ sudo apt install wl-clipboard xclip libnotify-bin pandoc
 | Part | What it is | Size |
 | --- | --- | --- |
 | AI engine | [llama.cpp](https://github.com/ggml-org/llama.cpp) server, latest release | ~30 MB |
-| Brain | [Spark X2.6 4B](https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF) by XHToken (GGUF, Q4_K_M; Q8_0 in Settings) | 3.5 GB |
+| Brain | [Nanbeige4.3 3B](https://huggingface.co/Nanbeige/Nanbeige4.3-3B-GGUF) by Nanbeige (official GGUF, Q4_K_M; Q6_K and Q8_0 in Settings) | 2.8 GB |
 | Safety helper | Auto 150M, run with Python through `uv` | ~1.1 GB (none if Liquid Agent already has it) |
 | Dictation | Parakeet TDT-CTC 110M (int8 ONNX) through sherpa-onnx, fetched the first time you tap the mic | ~200 MB |
 | Web helper | Betterwright and its browser | ~250 MB |
 
 Files live in `~/Library/Application Support/M1` on macOS and `~/.local/share/m1` on Linux. Settings → Downloads switches model sizes (the old size keeps answering until the new one is ready) and removes any part.
 
-**Advanced: your own model.** Settings → Advanced → Brain model → **Use a model from Hugging Face** takes a link such as `https://huggingface.co/<org>/<model>-GGUF`. M1 reads the repository's GGUF list, groups split files, picks a size that should fit this computer, checks the GGUF header and chat template, and runs it on the same llama.cpp engine. A `blob` link to one `.gguf` file preselects that file. Public repositories work directly; for a gated or private one, accept its terms on Hugging Face and set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`) before starting M1. Only text GGUF models are used here. Switch back to the built-in Spark X2.6 4B at any time. A model you add hasn't been tested with M1's tools, so while it answers, Full Auto works like Approve for Me and Auto 150M checks each action.
+**Advanced: your own model.** Settings → Advanced → Brain model → **Use a model from Hugging Face** takes a link such as `https://huggingface.co/<org>/<model>-GGUF`. M1 reads the repository's GGUF list, groups split files, picks a size that should fit this computer, checks the GGUF header and chat template, and runs it on the same llama.cpp engine. A `blob` link to one `.gguf` file preselects that file. Public repositories work directly; for a gated or private one, accept its terms on Hugging Face and set `HF_TOKEN` (or `HUGGING_FACE_HUB_TOKEN`) before starting M1. Only text GGUF models are used here. Switch back to the built-in Nanbeige4.3 3B at any time. A model you add hasn't been tested with M1's tools, so while it answers, Full Auto works like Approve for Me and Auto 150M checks each action.
 
 ## How it works
 
 ```
 browser ──HTTP/WebSocket──▶ server/ (Node, 127.0.0.1:8270)
-                              ├─ llama-server  Brain          :8280  (Spark X2.6 4B or your GGUF)
+                              ├─ llama-server  Brain          :8280  (Nanbeige4.3 3B or your GGUF)
                               ├─ guardian/     Auto 150M      :8776
                               ├─ dictation/    Parakeet 110M  :8778
                               └─ bridge/       Betterwright   :8777
 ```
 
-- `server/agent.js` runs the agent loop. Spark writes tool calls in its native `<tool_call>name<arg_key>…</arg_key><arg_value>…</arg_value>` format and its thinking in `<think>` tags (`server/think.js`); the effort slider goes to its chat template as `enable_thinking` and `reasoning_effort` (Instant = off, Medium = low, High = high); `server/toolparser.js` reads that and the other common forms.
+- `server/agent.js` runs the agent loop. Nanbeige writes tool calls in its native XML format (`<tool_call>` `<function=name>` `<parameter=…>`) and its thinking in `<think>` tags (`server/think.js`); the Think toggle goes to its chat template as `enable_thinking`, and steps of the current answer carry their thinking forward, as its template does. Its sampling is the card's (top_p 0.95, top_k 20; temperature 1.0 with tools, 0.6 for chat) and its KV cache is q8_0 (its GGUFs were trained to run with a quantized one), which halves the memory its looped layers need for a 32K context. A context guard keeps every request inside that 32K: the answer in progress shrinks its older steps when it gets long, older messages that no longer fit are summed up in the background (auto-compaction), and a prompt that still overflows is retried smaller instead of failing; `server/toolparser.js` reads that call format and the other common ones.
 - `server/models.js` reads Hugging Face links, finds and groups GGUF files, picks a size for this computer and checks a model's header before it runs.
 - `server/prompt.js` keeps prompts small: a short system prompt, only relevant memories, and older tool results trimmed to fit the context budget.
 - `server/remote.js` is remote control: it keeps an outbound WebSocket to the relay (`relay/rc_relay.py`) and replays encrypted requests from paired browsers against the local server. `relay/site/` is the page at rc.mincoffical.codes, which loads the app from your computer through that tunnel.

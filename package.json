@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "A private AI agent for macOS and Linux that runs Spark X2.6 4B locally, with a web UI.",
+  "description": "A private AI agent for macOS and Linux that runs Nanbeige4.3 3B locally, with a web UI.",
   "license": "MIT",
   "engines": {
     "node": ">=22"

@@ -19,8 +19,8 @@ export const PARTS = {
   },
   small: {
     title: "Brain",
-    detail: "Spark X2.6 4B. Thinks as hard as you ask, writes and takes actions.",
-    size: "3.5 GB",
+    detail: "Nanbeige4.3 3B. Thinks first when Think is on, writes and takes actions.",
+    size: "2.8 GB",
     port: Number(process.env.M1_MODEL_PORT ?? 8280), // overridable so a test copy can run beside the real one
   },
   guardian: {
@@ -49,22 +49,33 @@ export const ORDER = ["engine", "small", "guardian", "dictation", "browser"];
 
 // Each model comes in several sizes (quants); settings pick which one is used.
 const GGUF = {
-  small: { repo: "XHToken/Spark-X2.6-4B-GGUF", prefix: "Spark-X2.6-4B-" },
+  small: { repo: "Nanbeige/Nanbeige4.3-3B-GGUF", prefix: "Nanbeige4.3-3B-" },
 };
-const quantOf = (id) => QUANTS[id].find((q) => q.id === settings[`${id}Quant`]) ?? QUANTS[id].find((q) => q.note) ?? QUANTS[id][0];
+const quantOf = (id) =>
+  QUANTS[id].find((q) => q.id === settings[`${id}Quant`]) ?? QUANTS[id].find((q) => q.note === "Recommended") ?? QUANTS[id][0];
 const weightsFile = (id) => `${GGUF[id].prefix}${quantOf(id).id}.gguf`;
 const CUSTOM_FILE = "custom-model.json";
 
 /**
- * M1 used to run K2 Horizon 3.7B and Ternary Bonsai, and builds 29-35 ran SenseNova Loop 9B on
- * 16 GB computers. Deletes their weights (and Loop's engine) and says whether there were any.
+ * Nanbeige loops its 22 layers twice, so its KV cache is the size of a 44-layer model's: about
+ * 5.9 GB for M1's 32K context in f16. Its GGUFs were trained and checked with a quantized cache
+ * (see its card), and q8_0 for both halves, which every llama.cpp backend runs, measured no worse
+ * than f16 here and halves that.
  */
+const kvCache = () => ["-ctk", "q8_0", "-ctv", "q8_0"];
+
+/**
+ * M1 used to run K2 Horizon 3.7B and Ternary Bonsai, builds 29-35 ran SenseNova Loop 9B on 16 GB
+ * computers, and builds 16-38 ran Spark X2.6 4B. Deletes their weights (and Loop's engine) and says
+ * whether there were any. Other files in the models folder, such as someone's own GGUF, stay.
+ */
+const OLD_BRAINS = ["K2-Horizon-", "Ternary-Bonsai-", "SenseNova-Loop-", "Spark-X2.6-4B-"];
 function dropOldBrain() {
   let found = false;
   fs.rmSync(path.join(DATA, "engine-loop"), { recursive: true, force: true });
   try {
     for (const name of fs.readdirSync(DIRS.models)) {
-      if (name.startsWith("K2-Horizon-") || name.startsWith("Ternary-Bonsai-") || name.startsWith("SenseNova-Loop-")) {
+      if (OLD_BRAINS.some((prefix) => name.startsWith(prefix))) {
         fs.rmSync(path.join(DIRS.models, name), { force: true });
         found = true;
       }
@@ -458,7 +469,7 @@ class Backends {
     return this.snapshot().find((p) => p.id === "small");
   }
 
-  /** Goes back to the built-in Spark X2.6 4B and deletes the custom download. */
+  /** Goes back to the built-in Nanbeige4.3 3B and deletes the custom download. */
   clearCustomModel() {
     if (this.busy) throw modelError("Wait for the current download to finish, then switch back.", 409);
     if (!this.custom) return this.snapshot().find((p) => p.id === "small");
@@ -857,12 +868,13 @@ class Backends {
         const variant = variantOf(custom);
         if (custom && !variant) return null;
         const context = this.contextTokens(id);
-        // One slot, so a chat gets the whole context. Spark's thinking comes back
+        // One slot, so a chat gets the whole context. The brain's thinking comes back
         // raw (--reasoning-format none): M1 reads its <think> tags itself.
         const args = ["--host", "127.0.0.1", "--port", port, "-c", String(context), "-np", "1", "-ngl", "99", "--reasoning-format", "none"];
         if (custom?.meta?.hasTemplate !== false) args.push("--jinja");
         if (this.cpuOnly) args.push("--device", "none");
-        args.push("-m", custom ? customPath(variant.file) : weights("small"), "--alias", "Spark-X2.6-4B");
+        if (!custom) args.push("-fa", "on", ...kvCache());
+        args.push("-m", custom ? customPath(variant.file) : weights("small"), "--alias", "Nanbeige4.3-3B");
         return { cmd: server, args };
       }
       case "guardian": {

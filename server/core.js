@@ -97,8 +97,9 @@ export const DEFAULTS = {
   contextV: 2,
   toolOutputLimit: 1200,
   temperature: 1.0,
-  reasoningEffort: "medium", // instant | medium | high
+  reasoningEffort: "medium", // the Think toggle: instant is off, medium is on (a "high" saved for Spark counts as on)
   smallQuant: "Q4_K_M",
+  brainV: 3,
   smallURL: "http://127.0.0.1:8280/v1",
   guardianURL: "http://127.0.0.1:8776",
   browserURL: "http://127.0.0.1:8777",
@@ -108,8 +109,9 @@ const URL_KEYS = new Set(["smallURL", "guardianURL", "browserURL"]);
 /** Download sizes offered for each model, smallest first. Sizes are bytes on Hugging Face. */
 export const QUANTS = {
   small: [
-    { id: "Q4_K_M", label: "Balanced", bytes: 3.54e9, note: "Recommended" },
-    { id: "Q8_0", label: "Best", bytes: 4.38e9, note: "Near full quality" },
+    { id: "Q4_K_M", label: "Balanced", bytes: 2.79e9, note: "Recommended" },
+    { id: "Q6_K", label: "Better", bytes: 3.72e9 },
+    { id: "Q8_0", label: "Best", bytes: 4.43e9, note: "Highest precision" },
   ],
 };
 
@@ -136,6 +138,12 @@ if (!saved.personalityV) {
 if (!saved.contextV) {
   if (saved.contextBudget === 6000) delete saved.contextBudget;
   saved.contextV = 2;
+}
+// Build 39 moved the brain from Spark X2.6 4B to Nanbeige4.3 3B. Everyone starts on its default
+// size, Q4_K_M; only a size someone picked on purpose, Q8_0 (Best), stays.
+if (!saved.brainV) {
+  if (saved.smallQuant !== "Q8_0") delete saved.smallQuant;
+  saved.brainV = 3;
 }
 // Drop saved choices that no longer exist (e.g. an old brain's size or effort level) and retired keys.
 for (const [key, allowed] of Object.entries(CHOICES)) if (key in saved && !allowed.includes(saved[key])) delete saved[key];
@@ -165,7 +173,7 @@ export function isLocal(url) {
 }
 
 export const MODELS = {
-  small: { id: "Spark-X2.6-4B", label: "Spark X2.6 4B", url: () => settings.smallURL, temperature: () => settings.temperature },
+  small: { id: "Nanbeige4.3-3B", label: "Nanbeige4.3 3B", url: () => settings.smallURL, temperature: () => settings.temperature },
 };
 
 // ---- Event bus (server -> every open tab) ----

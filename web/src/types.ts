@@ -101,7 +101,7 @@ export type ModelResolution = {
 
 export type ApprovalMode = "askAlways" | "approveForMe" | "fullAuto";
 
-/** How long Spark thinks before it answers. Instant doesn't think. */
+/** The Think toggle as saved: instant is off, medium (or a high saved for Spark) is on. */
 export type ReasoningEffort = "instant" | "medium" | "high";
 
 

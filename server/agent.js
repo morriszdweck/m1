@@ -2,23 +2,24 @@
 // repeat until the model answers.
 
 import crypto from "node:crypto";
-import { DEVICE, IS_MAC, MODELS, bus, load, saver, settings } from "./core.js";
+import { DEFAULTS, DEVICE, IS_MAC, MODELS, bus, load, saver, settings } from "./core.js";
 import { backends } from "./backends.js";
 import { classify, hardDeny } from "./guardian.js";
 import { complete, stream } from "./llm.js";
 import { splitThink } from "./think.js";
 import { memory } from "./memory.js";
-import { buildWire, systemPrompt } from "./prompt.js";
+import { buildWire, systemPrompt, transcript } from "./prompt.js";
 import { parseToolCall, visibleText } from "./toolparser.js";
 import { projectFolder, remember as rememberProject, sandboxKind } from "./project.js";
 import { activeTools, runTool, toolMap } from "./tools.js";
 import { uploads } from "./uploads.js";
 
 const uid = () => crypto.randomUUID();
-// Spark runs one tool per step: stop as soon as its call closes.
+// The brain runs one tool per step: stop as soon as its call closes.
 const STOPS = ["</tool_call>"];
-/** How much Spark may write per step at each effort, thinking included. */
-const STEP_TOKENS = { instant: 2048, medium: 8192, high: 16384 };
+/** How much the brain may write per step, thinking included, with Think off and on. */
+const ANSWER_TOKENS = 2048;
+const THINK_TOKENS = 8192;
 const RUNAWAY = 100;
 const OPEN = ["pending", "checking", "approval", "running"];
 
@@ -49,7 +50,18 @@ let activity = load("activity.v2.json", []);
 const persistActivity = saver("activity.v2.json", () => activity, 1500);
 
 const running = new Map(); // chatId -> AbortController
+const compacting = new Map(); // chatId -> AbortController for a summary being written in the background
 const approvals = new Map(); // stepId -> {resolve, chatId}
+
+/** Drops what a small model wraps notes in anyway: a lead-in, --- rules and a closing offer. */
+function tidyNotes(text) {
+  const blank = (line) => /^\s*(-{3,}|\*{3,})?\s*$/.test(line);
+  const lines = text.split("\n").map((line) => line.trimEnd());
+  while (lines.length && (blank(lines[0]) || /^(here|sure|okay)\b.*:\**$/i.test(lines[0].trim()))) lines.shift();
+  const offer = (line) => /^((would|do|shall|should|can|could) (you|i)\b|want me\b|let me know\b|is there anything\b|anything else\b)/i.test(line.trim());
+  while (lines.length > 1 && (blank(lines.at(-1)) || offer(lines.at(-1)))) lines.pop();
+  return lines.filter((line) => !/^\s*(-{3,}|\*{3,})\s*$/.test(line)).join("\n").trim();
+}
 
 function emitChat(chat) {
   chat.updatedAt = Date.now();
@@ -173,11 +185,17 @@ export const agent = {
   /** M1 has one brain. */
   route() {
     if (backends.running("small")) return { id: "small" };
-    const waking = backends.states.small?.status === "starting";
-    return { error: waking ? "The model is still waking up. Try again in a few seconds." : "No model is running yet. Open Settings → Downloads to set one up." };
+    const part = backends.snapshot().find((p) => p.id === "small");
+    if (part?.status === "starting") return { error: "The model is still waking up. Try again in a few seconds." };
+    // An update that changes the brain downloads the new one by itself: say so instead of sending people to set one up.
+    if (part?.status === "installing" || part?.queued)
+      return { error: "The brain is still downloading. It answers as soon as that's done; Settings → Downloads shows how far along it is." };
+    return { error: "No model is running yet. Open Settings → Downloads to set one up." };
   },
 
   async respond(chat) {
+    // The brain answers one request at a time: a summary being written gives way to the user.
+    for (const c of compacting.values()) c.abort();
     const controller = new AbortController();
     const { signal } = controller;
     running.set(chat.id, controller);
@@ -199,6 +217,8 @@ export const agent = {
       const offer = wantsTools(chat, request);
       // Set when a step thinks past its token budget: the next step skips thinking and acts.
       let rush = false;
+      // Halves when the model says a prompt didn't fit after all, so the step goes again smaller.
+      let squeeze = 1;
       for (let step = 0; ; step++) {
         // No per-tool or step limits: the model works until it answers. RUNAWAY is only a
         // backstop for a loop that never ends, far past any real task.
@@ -206,10 +226,11 @@ export const agent = {
         const final = step === RUNAWAY;
         // A custom model may hold less than the usual budget: keep half its context for the answer.
         const context = backends.contextTokens(route.id);
-        const budget = Math.min(settings.contextBudget, Math.floor(context / 2));
+        const budget = Math.floor(Math.min(settings.contextBudget, Math.floor(context / 2)) * squeeze);
         const wire = buildWire(chat.messages, {
           system: systemPrompt({ tools, query: request.content, project: chat.project }),
           budget,
+          summary: chat.summary,
         });
         // Out of steps: ask for an answer from what was found instead of another call.
         if (final) {
@@ -223,20 +244,30 @@ export const agent = {
         let last = 0;
         const thinkStart = Date.now();
         let thinkEnd = 0;
-        // The effort slider: Spark answers straight away (Instant), thinks briefly (Medium) or thinks long (High).
-        const effort = rush ? "instant" : STEP_TOKENS[settings.reasoningEffort] ? settings.reasoningEffort : "medium";
+        // The Think toggle: on, the brain reasons before it answers (Nanbeige has no effort levels).
+        const think = !rush && settings.reasoningEffort !== "instant";
         rush = false;
-        const maxTokens = Math.max(256, Math.min(STEP_TOKENS[effort], context - budget));
-        for await (const part of stream({
-          url: model.url(),
-          model: model.id,
-          messages: wire,
-          temperature: model.temperature(),
-          maxTokens,
-          stop: STOPS,
-          effort,
-          signal,
-        })) {
+        const maxTokens = Math.max(256, Math.min(think ? THINK_TOKENS : ANSWER_TOKENS, context - budget));
+        // Nanbeige's card: temperature 1.0 for agent and tool work, 0.6 for chat. Creativity moved
+        // off its default wins, and a model from Hugging Face always uses Creativity.
+        const temperature = backends.custom || settings.temperature !== DEFAULTS.temperature ? model.temperature() : tools.length ? 1.0 : 0.6;
+        const parts = stream({ url: model.url(), model: model.id, messages: wire, temperature, maxTokens, stop: STOPS, think, signal });
+        // The context guard: the prompt is packed to fit, but a token count is only an estimate.
+        // If it still didn't fit, go again with half the room (twice at most) instead of failing.
+        let first;
+        try {
+          first = await parts.next();
+        } catch (e) {
+          if (e?.code === "context" && squeeze > 0.25 && !signal.aborted) {
+            squeeze /= 2;
+            continue;
+          }
+          throw e;
+        }
+        for await (const part of (async function* () {
+          if (!first.done) yield first.value;
+          yield* parts;
+        })()) {
           if (part.content) {
             live += part.content;
             const inline = splitThink(live);
@@ -271,9 +302,19 @@ export const agent = {
             const name = misfire?.name ?? "tool";
             const result = misfire
               ? `${name} isn't available right now. Use one of the listed functions, or answer.`
-              : "That function call wasn't in the right format. Use <tool_call>name<arg_key>…</arg_key><arg_value>…</arg_value></tool_call> with a listed function, or answer.";
+              : "That function call wasn't in the right format. Use <tool_call>\n<function=name>\n<parameter=name>\nvalue\n</parameter>\n</function>\n</tool_call> with a listed function, or answer.";
             const tool = misfire && toolMap.get(name);
-            reply.steps.push({ id: uid(), tool: name, args: misfire?.args ?? {}, label: tool ? tool.label(misfire.args, chat.project) : "Tool call", note: text, status: "error", result, at: Date.now() });
+            reply.steps.push({
+              id: uid(),
+              tool: name,
+              args: misfire?.args ?? {},
+              label: tool ? tool.label(misfire.args, chat.project) : "Tool call",
+              note: text,
+              ...(thought.trim() && { thought: thought.trim() }),
+              status: "error",
+              result,
+              at: Date.now(),
+            });
             live = "";
             emitChat(chat);
             continue;
@@ -281,13 +322,13 @@ export const agent = {
         }
         live = "";
         // Thought past the budget without acting: go again without thinking, instead of giving up.
-        if (!inline.done && !call && effort !== "instant" && !final) {
+        if (!inline.done && !call && think && !final) {
           rush = true;
           continue;
         }
         if (!call) {
           reply.content =
-            text || (inline.done ? "I couldn't come up with a reply. Try asking another way." : "I ran out of room while thinking. Try a lower effort, or ask a smaller question.");
+            text || (inline.done ? "I couldn't come up with a reply. Try asking another way." : "I ran out of room while thinking. Try turning Think off, or ask a smaller question.");
           break;
         }
         if (final) {
@@ -295,7 +336,17 @@ export const agent = {
           break;
         }
         const tool = toolMap.get(call.name);
-        const s = { id: uid(), tool: call.name, args: call.args, label: tool.label(call.args, chat.project), note: text, status: "pending", at: Date.now() };
+        // The step keeps its thinking: later steps of this turn read it back (see assistantWire).
+        const s = {
+          id: uid(),
+          tool: call.name,
+          args: call.args,
+          label: tool.label(call.args, chat.project),
+          note: text,
+          ...(thought.trim() && { thought: thought.trim() }),
+          status: "pending",
+          at: Date.now(),
+        };
         reply.steps.push(s);
         emitChat(chat);
 
@@ -340,6 +391,7 @@ export const agent = {
     }
 
     if (reply.status !== "done") return;
+    this.compactChat(chat).catch(() => {});
     bus.emit("notify", { title: chat.title, body: reply.content.replace(/[#*_`>]/g, "").slice(0, 140), chatId: chat.id, kind: "done" });
     if (backends.running("small")) {
       const firstReply = chat.messages.filter((m) => m.role === "assistant").length === 1;
@@ -420,6 +472,53 @@ export const agent = {
     activity = [];
     persistActivity();
     bus.emit("activity.cleared");
+  },
+
+  /**
+   * Auto-compaction: once a chat outgrows what the model reads, sums up the part that's hidden so
+   * the model keeps its gist (buildWire puts the summary in the system prompt in place of those
+   * messages). Runs after a reply while M1 is idle, and gives way the moment the user sends
+   * something (see respond). Each run folds the newly hidden messages into the summary so far.
+   */
+  async compactChat(chat) {
+    if (compacting.has(chat.id) || running.size || !backends.running("small")) return;
+    const budget = Math.min(settings.contextBudget, Math.floor(backends.contextTokens("small") / 2));
+    const system = systemPrompt({ tools: activeTools(), query: "", project: chat.project });
+    const { hidden } = buildWire(chat.messages, { system, budget, summary: chat.summary });
+    if (!hidden) return;
+    const done = chat.summary ? chat.messages.findIndex((m) => m.id === chat.summary.through) + 1 : 0;
+    if (done >= hidden) return;
+    const through = chat.messages[hidden - 1].id;
+    const text = transcript(chat.messages.slice(done, hidden));
+    const controller = new AbortController();
+    compacting.set(chat.id, controller);
+    try {
+      const notes = await complete({
+        url: settings.smallURL,
+        model: MODELS.small.id,
+        temperature: 0.3,
+        maxTokens: 700,
+        signal: controller.signal,
+        messages: [
+          {
+            role: "system",
+            content:
+              "You keep notes on a long conversation between a user and M1, their assistant, so M1 can carry on after the start of it scrolls away. Reply with the notes only: no lead-in, no headings, no offer or question at the end.",
+          },
+          {
+            role: "user",
+            content: `${chat.summary ? `Notes so far:\n${chat.summary.text}\n\n` : ""}More of the conversation:\n${text.slice(-24000)}\n\nWrite the notes again so they cover everything above, in under 200 words: what the user wants, facts and names they gave, what was decided or done (files, commands, results) and anything still open. Plain sentences, no heading.`,
+          },
+        ],
+      });
+      const clean = tidyNotes(notes ?? "");
+      if (clean && this.chat(chat.id) && chat.messages.some((m) => m.id === through)) {
+        chat.summary = { text: clean.slice(0, 2000), through, at: Date.now() };
+        persist();
+      }
+    } finally {
+      compacting.delete(chat.id);
+    }
   },
 
   async autoTitle(chat, text) {
