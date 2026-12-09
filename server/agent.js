@@ -8,6 +8,7 @@ import { classify, hardDeny } from "./guardian.js";
 import { complete, stream } from "./llm.js";
 import { splitThink } from "./think.js";
 import { memory } from "./memory.js";
+import { side } from "./side.js";
 import { buildWire, systemPrompt, transcript } from "./prompt.js";
 import { parseToolCall, visibleText } from "./toolparser.js";
 import { projectFolder, remember as rememberProject, sandboxKind } from "./project.js";
@@ -31,10 +32,29 @@ const TOOL_WORDS =
 
 const joinThoughts = (before, now) => [before, now.trim()].filter(Boolean).join("\n\n");
 
+/** Once a chat has been offered tools (or, in chats from before chat.tools, used one), they stay
+ * offered: switching them off and on again would change the start of the prompt and throw away the
+ * model's cache of the whole chat. */
+const toolsOn = (chat) => Boolean(chat.tools) || chat.messages.some((m) => m.role === "assistant" && m.steps?.length);
 function wantsTools(chat, request) {
-  if (TOOL_WORDS.test(request.content ?? "")) return true;
-  const prev = chat.messages.filter((m) => m.role === "assistant" && m.status !== "streaming").at(-1);
-  return Boolean(prev?.steps?.length);
+  return toolsOn(chat) || TOOL_WORDS.test(request.content ?? "");
+}
+
+/**
+ * The system prompt for a chat stays as it was while nothing the user set changes, so the model's
+ * cache of the prompt holds for the whole chat. A note memory picks up during the chat shows up in
+ * the next chat (this one already says it). When there are too many notes to send them all, the
+ * ones picked for the chat's first request stay for the rest of it; the recall tool finds others.
+ * Only kept in memory: the model's cache is empty after a restart anyway.
+ */
+const systems = new Map(); // chatId -> {key, text}
+function systemFor(chat, tools, query) {
+  const key = JSON.stringify([tools.map((t) => t.name), chat.project ?? "", settings.workspace, settings.personality, settings.userName ?? "", memory.edits, new Date().toDateString()]);
+  const saved = systems.get(chat.id);
+  if (saved?.key === key) return saved.text;
+  const text = systemPrompt({ tools, query, project: chat.project });
+  systems.set(chat.id, { key, text });
+  return text;
 }
 
 let chats = load("chats.json", []);
@@ -52,6 +72,9 @@ const persistActivity = saver("activity.v2.json", () => activity, 1500);
 const running = new Map(); // chatId -> AbortController
 const compacting = new Map(); // chatId -> AbortController for a summary being written in the background
 const approvals = new Map(); // stepId -> {resolve, chatId}
+// Notes to pick up from what the user said, waiting for M1 to be free (see afterReply).
+const toLearn = []; // {text, chat, reply}
+let catchingUp = false;
 
 /** Drops what a small model wraps notes in anyway: a lead-in, --- rules and a closing offer. */
 function tidyNotes(text) {
@@ -126,6 +149,7 @@ export const agent = {
     if (!chat) return;
     uploads.remove(chat.messages.flatMap((m) => (m.attachments ?? []).map((a) => a.id)));
     chats = chats.filter((c) => c.id !== id);
+    systems.delete(id);
     persist();
     bus.emit("chat.deleted", { id });
   },
@@ -194,7 +218,7 @@ export const agent = {
   },
 
   async respond(chat) {
-    // The brain answers one request at a time: a summary being written gives way to the user.
+    // The brain answers one request at a time: a summary, title or note being written gives way to the user.
     for (const c of compacting.values()) c.abort();
     const controller = new AbortController();
     const { signal } = controller;
@@ -209,12 +233,17 @@ export const agent = {
     const started = Date.now();
     let tokens = 0;
     let genMs = 0;
+    let read = 0;
+    let cached = 0;
+    let readMs = 0;
+    side.replyStarted();
     try {
       const route = this.route(chat);
       if (route.error) throw new Error(route.error);
       const model = MODELS[route.id];
       reply.model = route.id;
       const offer = wantsTools(chat, request);
+      if (offer) chat.tools = true;
       // Set when a step thinks past its token budget: the next step skips thinking and acts.
       let rush = false;
       // Halves when the model says a prompt didn't fit after all, so the step goes again smaller.
@@ -228,10 +257,14 @@ export const agent = {
         const context = backends.contextTokens(route.id);
         const budget = Math.floor(Math.min(settings.contextBudget, Math.floor(context / 2)) * squeeze);
         const wire = buildWire(chat.messages, {
-          system: systemPrompt({ tools, query: request.content, project: chat.project }),
+          system: systemFor(chat, tools, request.content),
           budget,
           summary: chat.summary,
+          shown: chat.summaryShown,
+          keepFrom: chat.cut,
         });
+        chat.cut = wire.keepFrom;
+        chat.summaryShown = wire.summaryShown;
         // Out of steps: ask for an answer from what was found instead of another call.
         if (final) {
           const nudge = "Step limit reached. Answer now from the results above. Do not call a tool.";
@@ -282,6 +315,10 @@ export const agent = {
           if (part.timings) {
             tokens += part.timings.predicted_n ?? 0;
             genMs += part.timings.predicted_ms ?? 0;
+            // How much of the prompt the model had to read and how much came from its cache.
+            read += part.timings.prompt_n ?? 0;
+            cached += part.timings.cache_n ?? 0;
+            readMs += part.timings.prompt_ms ?? 0;
           }
         }
 
@@ -384,29 +421,55 @@ export const agent = {
       }
       for (const s of reply.steps) if (OPEN.includes(s.status)) Object.assign(s, { status: "denied", result: "Stopped." });
     } finally {
-      reply.stats = { ms: Date.now() - started, tokens, tps: genMs ? Math.round((tokens / genMs) * 10000) / 10 : 0 };
+      reply.stats = { ms: Date.now() - started, tokens, tps: genMs ? Math.round((tokens / genMs) * 10000) / 10 : 0, read, cached, readMs: Math.round(readMs) };
       running.delete(chat.id);
+      side.replyEnded();
       emitRunning();
       emitChat(chat);
     }
 
     if (reply.status !== "done") return;
-    this.compactChat(chat).catch(() => {});
     bus.emit("notify", { title: chat.title, body: reply.content.replace(/[#*_`>]/g, "").slice(0, 140), chatId: chat.id, kind: "done" });
     if (backends.running("small")) {
       const firstReply = chat.messages.filter((m) => m.role === "assistant").length === 1;
-      if (firstReply && !chat.named) this.autoTitle(chat, request.content || reply.content).catch(() => {});
+      if (firstReply && !chat.named) chat.titleDue = true;
       // A reply that already saved or deleted a note did what the user asked; learning again would duplicate it.
       const handled = reply.steps.some((s) => ["remember", "forget"].includes(s.tool) && s.status === "done");
-      if (request.content && !handled)
-        memory
-          .learnFrom(request.content)
-          .then((changes) => {
-            if (!changes.length || !chat.messages.includes(reply)) return;
-            reply.memory = changes.map((c) => c.fact);
-            emitChat(chat);
-          })
-          .catch(() => {});
+      if (request.content && !handled) toLearn.push({ text: request.content, chat, reply });
+      // Someone who keeps interrupting still gets notes from their latest messages.
+      if (toLearn.length > 8) toLearn.shift();
+    }
+    this.afterReply(chat).catch(() => {});
+  },
+
+  /**
+   * What M1 asks the brain after a reply: a title for a new chat, notes from what the user said,
+   * then the chat's summary. One request at a time, each giving way to the user (see side.js);
+   * whatever a new message interrupted is picked up after the next reply.
+   */
+  async afterReply(chat) {
+    if (catchingUp) return;
+    catchingUp = true;
+    try {
+      for (const c of chats.filter((x) => x.titleDue)) {
+        const first = c.messages.find((m) => m.role === "user")?.content || c.messages.find((m) => m.role === "assistant")?.content || "";
+        const out = await side.run((signal) => this.autoTitle(c, first, signal)).catch(() => null);
+        if (out === side.STOPPED) return;
+        delete c.titleDue;
+      }
+      while (toLearn.length) {
+        const { text, chat: from, reply } = toLearn[0];
+        const changes = await side.run((signal) => memory.learnFrom(text, signal)).catch(() => []);
+        if (changes === side.STOPPED) return;
+        toLearn.shift();
+        if (changes.length && from.messages.includes(reply)) {
+          reply.memory = changes.map((c) => c.fact);
+          emitChat(from);
+        }
+      }
+      await this.compactChat(chat);
+    } finally {
+      catchingUp = false;
     }
   },
 
@@ -428,6 +491,8 @@ export const agent = {
 
     step.status = "checking";
     emitChat(chat);
+    // Auto 150M starts when it's first needed (see backends.startAll).
+    if (backends.installed("guardian")) await backends.whenRunning("guardian");
     const history = message.steps.filter((x) => x !== step && x.status !== "denied").map((x) => ({ tool: x.tool, args: x.args, result: x.result }));
     const pDeny = await classify(step.tool, step.args, request, history);
     if (pDeny === null) return ask("Auto 150M isn't ready yet, so I need your OK.");
@@ -479,12 +544,18 @@ export const agent = {
    * the model keeps its gist (buildWire puts the summary in the system prompt in place of those
    * messages). Runs after a reply while M1 is idle, and gives way the moment the user sends
    * something (see respond). Each run folds the newly hidden messages into the summary so far.
+   * A chat close to its budget gets its summary just before the cut, so the cut turn has it.
    */
   async compactChat(chat) {
     if (compacting.has(chat.id) || running.size || !backends.running("small")) return;
     const budget = Math.min(settings.contextBudget, Math.floor(backends.contextTokens("small") / 2));
-    const system = systemPrompt({ tools: activeTools(), query: "", project: chat.project });
-    const { hidden } = buildWire(chat.messages, { system, budget, summary: chat.summary });
+    // What the next turn will hide, worked out the way respond does, so the summary is ready for it.
+    const system = systemFor(chat, toolsOn(chat) ? activeTools() : [], "");
+    const now = buildWire(chat.messages, { system, budget, summary: chat.summary, shown: chat.summaryShown, keepFrom: chat.cut });
+    let hidden = now.hidden;
+    // Nearly full: sum up what the coming cut will hide now, so the turn that cuts has its summary
+    // and the system prompt changes once, at the cut, instead of again on the turn after.
+    if (!hidden && now.tokens > budget * 0.85) hidden = buildWire(chat.messages, { system, budget, summary: chat.summary, cut: true }).hidden;
     if (!hidden) return;
     const done = chat.summary ? chat.messages.findIndex((m) => m.id === chat.summary.through) + 1 : 0;
     if (done >= hidden) return;
@@ -521,12 +592,14 @@ export const agent = {
     }
   },
 
-  async autoTitle(chat, text) {
+  async autoTitle(chat, text, signal) {
+    if (chat.named || !this.chat(chat.id)) return;
     const out = await complete({
       url: settings.smallURL,
       model: MODELS.small.id,
       temperature: 0.3,
       maxTokens: 400,
+      signal,
       // A system prompt about "naming chats" can make a small model answer "ChatGPT", so it gets
       // one plain request with examples instead.
       messages: [

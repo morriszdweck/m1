@@ -8,6 +8,7 @@
 
 import { IS_MAC, MODELS, bus, load, save, settings } from "./core.js";
 import { complete } from "./llm.js";
+import { side } from "./side.js";
 
 const MAX = 200;
 /** Up to this many characters of facts go into every prompt whole; past it, only the relevant ones. */
@@ -128,6 +129,9 @@ let facts = cleaned(Array.isArray(stored) ? stored : []);
 let ideas = load("ideas.json", { at: 0, items: [] });
 
 export const memory = {
+  /** Counts changes made by hand (Settings): chats rebuild their system prompt for those (see agent.js). */
+  edits: 0,
+
   /** Drops junk that older versions saved, then rebuilds the ideas from what's left. */
   tidy() {
     if (JSON.stringify(facts) !== JSON.stringify(stored)) this.changed();
@@ -229,8 +233,17 @@ export const memory = {
   changed() {
     save("memory.json", facts);
     bus.emit("memory", { facts });
+    this.ideasLater();
+  },
+
+  /** New idea suggestions a little after memory changes, once M1 isn't in the middle of a reply. */
+  ideasLater() {
     clearTimeout(this.ideaTimer);
-    this.ideaTimer = setTimeout(() => this.refreshIdeas().catch(() => {}), 20_000);
+    this.ideaTimer = setTimeout(async () => {
+      const out = await side.run((signal) => this.refreshIdeas(signal)).catch(() => null);
+      if (out === side.STOPPED) this.ideasLater();
+    }, 20_000);
+    this.ideaTimer.unref?.();
   },
 
   /** Facts that share words with the request, best first. */
@@ -279,7 +292,7 @@ export const memory = {
    * Picks up lasting facts the user mentions in passing, and changes to saved
    * ones. Runs after a reply, off the critical path. Returns what it saved.
    */
-  async learnFrom(text) {
+  async learnFrom(text, signal) {
     // "Show me…" and "tell me…" are requests; look for the user talking about themself.
     if (!/\b(i|i'm|im|i've|i'd|my|mine|we|our|call me)\b/i.test(text) || text.length > 800) return [];
     const saved = facts.slice(-30);
@@ -288,6 +301,7 @@ export const memory = {
       model: MODELS.small.id,
       temperature: 0.3,
       maxTokens: 400,
+      signal,
       messages: [
         {
           role: "system",
@@ -334,7 +348,7 @@ export const memory = {
   },
 
   /** Builds four personalized "try this" cards from memory. */
-  async refreshIdeas() {
+  async refreshIdeas(signal) {
     // With nothing known yet the app's hand-picked starters beat generic guesses.
     if (!facts.length) {
       ideas = { at: Date.now(), items: [] };
@@ -348,6 +362,7 @@ export const memory = {
       model: MODELS.small.id,
       temperature: 1.0,
       maxTokens: 1000,
+      signal,
       messages: [
         {
           role: "system",

@@ -181,8 +181,7 @@ route("POST", "/api/uploads", async (req) => {
 route("POST", "/api/transcribe", async (req) => {
   const wav = await body(req, MAX_UPLOAD);
   if (!backends.installed("dictation")) throw new HttpError(503, "Dictation isn't set up yet.");
-  if (!backends.running("dictation")) await backends.start("dictation");
-  if (!backends.running("dictation")) throw new HttpError(503, "Dictation didn't start. Try again from Settings → Downloads.");
+  if (!(await backends.whenRunning("dictation"))) throw new HttpError(503, "Dictation didn't start. Try again from Settings → Downloads.");
   const res = await fetch(`http://127.0.0.1:${PARTS.dictation.port}/transcribe`, {
     method: "POST",
     headers: { "Content-Type": "audio/wav" },
@@ -210,6 +209,9 @@ route("PATCH", "/api/settings", async (req) => {
   }
   const next = updateSettings(patch);
   if (settings.smallQuant !== before) backends.switchQuant("small");
+  // Auto 150M only runs while it checks actions (see backends.startAll); it starts again when needed.
+  const checks = settings.approvalMode === "approveForMe" || (settings.approvalMode === "fullAuto" && backends.custom);
+  if ("approvalMode" in patch && !checks && !backends.guardianWanted) backends.stop("guardian");
   return next;
 });
 backends.readyHooks.push((id) => {
@@ -225,17 +227,23 @@ const factError = (r) => {
 route("POST", "/api/memory", async (req) => {
   const { fact } = await json(req);
   factError(memory.add(fact));
+  memory.edits++;
   return memory.facts;
 });
 route("PATCH", "/api/memory/(\\d+)", async (req, [i]) => {
   factError(memory.update(Number(i), (await json(req)).fact));
+  memory.edits++;
   return memory.facts;
 });
 route("DELETE", "/api/memory/(\\d+)", (_, [i]) => {
   memory.remove(Number(i));
+  memory.edits++;
   return memory.facts;
 });
-route("DELETE", "/api/memory", () => memory.clear());
+route("DELETE", "/api/memory", () => {
+  memory.edits++;
+  return memory.clear();
+});
 route("POST", "/api/ideas/refresh", async () => {
   if (!backends.running("small")) throw new HttpError(503, "Ideas need the Everyday brain. Set it up in Settings → Downloads.");
   return memory.refreshIdeas();

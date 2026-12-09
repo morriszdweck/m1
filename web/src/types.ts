@@ -28,7 +28,8 @@ export type Message = {
   error?: string;
   model?: "small";
   interrupted?: boolean;
-  stats?: { ms: number; tokens: number; tps: number };
+  /** read: prompt tokens the model read for this reply; cached: ones it reused from its cache. */
+  stats?: { ms: number; tokens: number; tps: number; read?: number; cached?: number; readMs?: number };
   thinking?: string;
   thinkingMs?: number;
   /** Facts M1 picked up from the user's message after this reply. */

@@ -196,6 +196,25 @@ async function bingSearch(query) {
 
 // ---- Reminders ----
 
+/**
+ * The next time a clock time comes around ("4:30 PM", "16:30", "4pm"), as a timestamp, or null.
+ * Without am/pm, the next of the two that hasn't passed.
+ */
+export function clockTime(text, now = new Date()) {
+  const m = String(text ?? "").trim().match(/^(\d{1,2})(?::(\d{2}))?\s*([ap])?\.?\s*m?\.?$/i);
+  if (!m) return null;
+  let hour = Number(m[1]);
+  const minute = Number(m[2] ?? 0);
+  const half = m[3]?.toLowerCase();
+  if (hour > 23 || minute > 59 || (half && (hour < 1 || hour > 12))) return null;
+  if (half) hour = (hour % 12) + (half === "p" ? 12 : 0);
+  const at = new Date(now);
+  at.setHours(hour, minute, 0, 0);
+  const step = !half && hour <= 12 ? 12 : 24;
+  while (at <= now) at.setHours(at.getHours() + step);
+  return at.getTime();
+}
+
 let reminders = load("reminders.json", []);
 
 function fireReminders() {
@@ -427,12 +446,16 @@ export const TOOLS = [
   {
     name: "reminder",
     desc: "remind the user later",
-    params: [p("text", "what to remind"), p("minutes", "minutes from now", { type: "number" })],
+    params: [
+      p("text", "what to remind"),
+      p("at", "clock time to remind at, like 4:30 PM; use this when the user names a time", { required: false }),
+      p("minutes", "minutes from now; use this when the user says how long from now", { type: "number", required: false }),
+    ],
     kind: "safe",
-    label: (a) => `Set a reminder in ${a.minutes} min`,
+    label: (a) => (clockTime(a.at) ? `Set a reminder for ${a.at}` : `Set a reminder in ${a.minutes} min`),
     run(a) {
-      const minutes = Math.max(0.5, Number(a.minutes) || 10);
-      const at = Date.now() + minutes * 60_000;
+      // A named time is worked out here: small models get the minutes between two times wrong.
+      const at = clockTime(a.at) ?? Date.now() + Math.max(0.5, Number(a.minutes) || 10) * 60_000;
       reminders.push({ id: crypto.randomUUID(), text: String(a.text ?? "Reminder"), at });
       save("reminders.json", reminders);
       bus.emit("reminders", { reminders });

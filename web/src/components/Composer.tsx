@@ -206,6 +206,8 @@ export function Composer({ chat, autoFocus }: { chat?: Chat; autoFocus?: boolean
     } catch {
       return toast(`I can't use the microphone. Allow it for M1 in System Settings → Privacy & Security → Microphone, or in your browser's site settings.`, "error");
     }
+    // Dictation starts on first use: wake it while the user speaks so the words come back sooner.
+    if (dictation.status === "installed") api("POST", "/api/parts/dictation/start").catch(() => {});
     mic.current = { mic: m, chunks, started: Date.now() };
     setElapsed(0);
     setRecording("on");

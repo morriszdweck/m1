@@ -399,7 +399,15 @@ function AssistantMessage({ chat, message, last, busy }: { chat: Chat; message: 
             </IconButton>
           )}
           {message.stats && (message.stats.tps > 0 || message.stats.ms > 0) && (
-            <span className="msg-stats" title={`${message.stats.tokens} tokens`}>
+            <span
+              className="msg-stats"
+              title={[
+                `${message.stats.tokens} tokens written`,
+                message.stats.read != null && `${message.stats.read} read${message.stats.cached ? `, ${message.stats.cached} reused from cache` : ""}`,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            >
               {[message.stats.tps > 0 && `${message.stats.tps} tok/s`, message.stats.ms > 0 && duration(message.stats.ms)].filter(Boolean).join(" · ")}
             </span>
           )}

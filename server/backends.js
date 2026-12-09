@@ -58,11 +58,16 @@ const CUSTOM_FILE = "custom-model.json";
 
 /**
  * Nanbeige loops its 22 layers twice, so its KV cache is the size of a 44-layer model's: about
- * 5.9 GB for M1's 32K context in f16. Its GGUFs were trained and checked with a quantized cache
- * (see its card), and q8_0 for both halves, which every llama.cpp backend runs, measured no worse
- * than f16 here and halves that.
+ * 5.9 GB for M1's 32K context in f16. Its Q4_K_M was trained (QAD + RL-QAT) with a q5_1 cache for
+ * both halves (see its card), which takes about 2.2 GB. Keys and values stay one type: Metal's flash
+ * attention has no kernel for a mixed pair and would run it on the processor. Prebuilt CUDA engines
+ * don't compile a q5_1 kernel and would turn the whole cache into f16 on every token, so they keep
+ * q8_0 (about 3.1 GB), which they do compile.
  */
-const kvCache = () => ["-ctk", "q8_0", "-ctv", "q8_0"];
+const kvCache = (flavor) => {
+  const type = flavor === "cuda" ? "q8_0" : "q5_1";
+  return ["-ctk", type, "-ctv", type];
+};
 
 /**
  * M1 used to run K2 Horizon 3.7B and Ternary Bonsai, builds 29-35 ran SenseNova Loop 9B on 16 GB
@@ -382,6 +387,14 @@ class Backends {
   running(id) {
     const status = this.states[id]?.status;
     return status === "running" || (status === "installing" && Boolean(this.procs[id]) && this.states[id].live === true);
+  }
+
+  /** Starts a part if it isn't running and waits until it is, or until starting it failed. */
+  async whenRunning(id) {
+    if (!this.running(id)) await this.start(id);
+    // Something else may already be starting it (the mic wakes dictation when recording starts).
+    for (let i = 0; i < 480 && !this.running(id) && (this.launching.has(id) || this.states[id]?.status === "starting"); i++) await sleep(250);
+    return this.running(id);
   }
 
   get ready() {
@@ -854,8 +867,15 @@ class Backends {
 
   // ---- Run ----
 
+  /**
+   * Starts what M1 needs right away. Auto 150M only runs while it checks actions (Approve for Me,
+   * or Full Auto with a model from Hugging Face), and dictation starts the first time the mic is
+   * used, so neither holds memory for people who don't use them. Both also start when first needed.
+   */
   async startAll() {
-    await Promise.all(ORDER.filter((id) => id !== "engine" && this.installed(id)).map((id) => this.start(id)));
+    const checks = settings.approvalMode === "approveForMe" || (settings.approvalMode === "fullAuto" && Boolean(this.custom));
+    const now = (id) => id !== "engine" && id !== "dictation" && (id !== "guardian" || checks);
+    await Promise.all(ORDER.filter((id) => now(id) && this.installed(id)).map((id) => this.start(id)));
   }
 
   command(id) {
@@ -873,7 +893,13 @@ class Backends {
         const args = ["--host", "127.0.0.1", "--port", port, "-c", String(context), "-np", "1", "-ngl", "99", "--reasoning-format", "none"];
         if (custom?.meta?.hasTemplate !== false) args.push("--jinja");
         if (this.cpuOnly) args.push("--device", "none");
-        if (!custom) args.push("-fa", "on", ...kvCache());
+        if (!custom) args.push("-fa", "on", ...kvCache(this.cpuOnly ? "cpu" : this.engineFlavor()));
+        // llama-server keeps the prompts it sets aside (another chat's, a title request's) in RAM so
+        // it can pick them up again, up to 8 GB by default. Smaller computers keep less: 2 GB still
+        // holds a whole chat at the brain's q5_1 cache (about 69 KB a token).
+        const ramGB = os.totalmem() / 2 ** 30;
+        if (ramGB < 12) args.push("--cache-ram", "2048");
+        else if (ramGB < 24) args.push("--cache-ram", "4096");
         args.push("-m", custom ? customPath(variant.file) : weights("small"), "--alias", "Nanbeige4.3-3B");
         return { cmd: server, args };
       }
