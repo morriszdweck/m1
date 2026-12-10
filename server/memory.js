@@ -129,7 +129,12 @@ let facts = cleaned(Array.isArray(stored) ? stored : []);
 let ideas = load("ideas.json", { at: 0, items: [] });
 
 export const memory = {
-  /** Counts changes made by hand (Settings): chats rebuild their system prompt for those (see agent.js). */
+  /**
+   * Counts changes that take a note away or rewrite it (forget, a replaced fact, Settings), and
+   * notes added by hand. Chats rebuild their system prompt for those (see agent.js), so a note the
+   * user wants gone is gone from the chat they asked in; notes M1 picks up on its own wait for the
+   * next chat.
+   */
   edits: 0,
 
   /** Drops junk that older versions saved, then rebuilds the ideas from what's left. */
@@ -178,6 +183,7 @@ export const memory = {
       next = [...next, fact].slice(-MAX);
     }
     facts = next;
+    if (replaced) this.edits++;
     this.changed();
     return { fact, replaced };
   },
@@ -212,6 +218,7 @@ export const memory = {
 
   remove(index) {
     facts = facts.filter((_, i) => i !== index);
+    this.edits++;
     this.changed();
   },
 
@@ -221,12 +228,14 @@ export const memory = {
     const c = check(text);
     if (!c.fact) return c;
     facts = facts.map((f, i) => (i === index ? c.fact : f)).filter((f, i, all) => i === index || !same(f, c.fact));
+    this.edits++;
     this.changed();
     return c;
   },
 
   clear() {
     facts = [];
+    this.edits++;
     this.changed();
   },
 

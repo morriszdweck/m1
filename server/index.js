@@ -232,18 +232,13 @@ route("POST", "/api/memory", async (req) => {
 });
 route("PATCH", "/api/memory/(\\d+)", async (req, [i]) => {
   factError(memory.update(Number(i), (await json(req)).fact));
-  memory.edits++;
   return memory.facts;
 });
 route("DELETE", "/api/memory/(\\d+)", (_, [i]) => {
   memory.remove(Number(i));
-  memory.edits++;
   return memory.facts;
 });
-route("DELETE", "/api/memory", () => {
-  memory.edits++;
-  return memory.clear();
-});
+route("DELETE", "/api/memory", () => memory.clear());
 route("POST", "/api/ideas/refresh", async () => {
   if (!backends.running("small")) throw new HttpError(503, "Ideas need the Everyday brain. Set it up in Settings → Downloads.");
   return memory.refreshIdeas();
