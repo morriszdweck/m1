@@ -19,8 +19,9 @@ const uid = () => crypto.randomUUID();
 // The brain runs one tool per step: stop as soon as its call closes.
 const STOPS = ["</tool_call>"];
 /** How much the brain may write per step, thinking included, with Think off and on. */
-const ANSWER_TOKENS = 2048;
-const THINK_TOKENS = 8192;
+// Room for a whole file or page in one answer or tool call: at 2048 a web page got cut off mid-file.
+const ANSWER_TOKENS = 8192;
+const THINK_TOKENS = 12288;
 const RUNAWAY = 100;
 const OPEN = ["pending", "checking", "approval", "running"];
 
@@ -31,6 +32,14 @@ const TOOL_WORDS =
   /\b(files?|folders?|desktop|downloads|documents|disk|directory|open|launch|run|command|terminal|shell|install|apps?|mac|linux|computer|search|google|look ?up|web|websites?|site|online|internet|url|links?|browse|browser|click|type into|news|weather|forecast|price|stocks?|score|latest|current|today|tonight|tomorrow|yesterday|now|recent|remind|reminder|remember|forget|recall|clipboard|copy|paste|save|read|list|delete|move|rename|battery|wi-?fi|my)\b|[~/]\w|\.[a-z]{2,4}\b/i;
 
 const joinThoughts = (before, now) => [before, now.trim()].filter(Boolean).join("\n\n");
+
+/** The tool call the model is writing right now, if any: which tool, and how much is written. */
+function callInProgress(text) {
+  const at = text.search(/<tool_call>|<function=/);
+  if (at < 0) return null;
+  const call = text.slice(at);
+  return { tool: call.match(/<function=([\w.-]+)/)?.[1] ?? call.match(/^<tool_call>\s*([\w.-]+)/)?.[1] ?? null, chars: call.length };
+}
 
 /** Once a chat has been offered tools (or, in chats from before chat.tools, used one), they stay
  * offered: switching them off and on again would change the start of the prompt and throw away the
@@ -275,6 +284,7 @@ export const agent = {
         live = "";
         let shown = "";
         let last = 0;
+        bus.emit("delta", { chatId: chat.id, messageId: reply.id, writing: null });
         const thinkStart = Date.now();
         let thinkEnd = 0;
         // The Think toggle: on, the brain reasons before it answers (Nanbeige has no effort levels).
@@ -306,10 +316,13 @@ export const agent = {
             const inline = splitThink(live);
             if (!thinkEnd && inline.done) thinkEnd = Date.now();
             const visible = visibleText(inline.rest);
-            if (Date.now() - last > 50 && (visible !== shown || inline.thought)) {
+            // A tool call doesn't show as text while it's written, so say what's being written and
+            // how far along: a long file takes minutes, and a still screen looks stuck.
+            const writing = inline.done ? callInProgress(inline.rest) : null;
+            if (Date.now() - last > (writing ? 400 : 50) && (visible !== shown || inline.thought || writing)) {
               shown = visible;
               last = Date.now();
-              bus.emit("delta", { chatId: chat.id, messageId: reply.id, text: visible, thinking: joinThoughts(reply.thinking, inline.thought) });
+              bus.emit("delta", { chatId: chat.id, messageId: reply.id, text: visible, thinking: joinThoughts(reply.thinking, inline.thought), writing });
             }
           }
           if (part.timings) {

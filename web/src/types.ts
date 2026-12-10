@@ -1,5 +1,8 @@
 export type Attachment = { id: string; name: string; mime: string; kind: "text" | "other"; size: number };
 
+/** A tool call the model is writing right now: which tool, and how many characters so far. */
+export type Writing = { tool: string | null; chars: number };
+
 export type StepStatus = "pending" | "checking" | "approval" | "running" | "done" | "error" | "denied";
 
 export type Step = {

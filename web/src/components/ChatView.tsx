@@ -21,7 +21,7 @@ import {
 } from "lucide-react";
 import { api, fileURL, openFile } from "../api";
 import { errorToast, go, modelsReady, noteChat, useStore } from "../store";
-import type { Attachment, Chat, Message } from "../types";
+import type { Attachment, Chat, Message, Writing } from "../types";
 import { chatMarkdown, cx, download, duration, greeting } from "../util";
 import { ApprovalDock } from "./ApprovalDock";
 import { Composer } from "./Composer";
@@ -315,6 +315,12 @@ function UserMessage({ chat, message, busy }: { chat: Chat; message: Message; bu
 /** What M1 shows while it reasons before answering. */
 const THINKING = "Thinking for a better answer…";
 
+/** What a step is while the model writes it: a long file takes minutes, and without this it looks stuck. */
+function writingLabel(w: Writing) {
+  const what = w.tool === "write_file" ? "Writing the file" : w.tool === "shell" ? "Writing a command" : "Getting the next step ready";
+  return w.chars >= 1024 ? `${what}… ${(w.chars / 1024).toFixed(1)} KB so far` : `${what}…`;
+}
+
 /** The reasoning behind an answer: one closed line, which opens when you tap it. */
 function Thoughts({ text, ms, active }: { text: string; ms?: number; active: boolean }) {
   const [open, setOpen] = useState(false);
@@ -341,13 +347,15 @@ function Thoughts({ text, ms, active }: { text: string; ms?: number; active: boo
 function AssistantMessage({ chat, message, last, busy }: { chat: Chat; message: Message; last: boolean; busy: boolean }) {
   const liveText = useStore((s) => s.live[message.id]);
   const liveThought = useStore((s) => s.thoughts[message.id]);
+  const liveWriting = useStore((s) => s.writing[message.id]);
   const [copied, setCopied] = useState(false);
   const streaming = message.status === "streaming";
   const text = streaming ? (liveText ?? message.content) : message.content;
   const steps = message.steps ?? [];
   const waitingOnStep = steps.some((s) => ["pending", "checking", "approval", "running"].includes(s.status));
   const thought = streaming ? (liveThought ?? message.thinking) : message.thinking;
-  const thinking = streaming && !text && !waitingOnStep;
+  const writing = streaming && !waitingOnStep ? liveWriting : null;
+  const thinking = streaming && !text && !waitingOnStep && !writing;
   // Still thinking: no new answer text since the latest thought arrived.
   const thinkingNow = thinking && Boolean(liveThought) && liveThought !== message.thinking;
 
@@ -362,6 +370,12 @@ function AssistantMessage({ chat, message, last, busy }: { chat: Chat; message: 
         </div>
       )}
       {text && <Markdown streaming={streaming}>{text}</Markdown>}
+      {writing && (
+        <div className="thinking">
+          <span className="thinking-dot" />
+          <span className="shimmer">{writingLabel(writing)}</span>
+        </div>
+      )}
       {message.memory?.length ? (
         <button className="msg-memory" title={message.memory.join("\n")} onClick={() => go("#/memory")}>
           <Brain size={13} /> Memory updated

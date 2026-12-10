@@ -2,7 +2,7 @@
 
 import { create } from "zustand";
 import { isRemote, openSocket, rawFetch, token } from "./api";
-import type { ActivityEntry, Chat, Idea, Part, Reminder, RemoteInfo, Routine, Settings, Snapshot, Step, Update } from "./types";
+import type { ActivityEntry, Chat, Idea, Part, Reminder, RemoteInfo, Routine, Settings, Snapshot, Step, Update, Writing } from "./types";
 
 export type Toast = { id: number; text: string; tone?: "error" | "info" };
 export type Route =
@@ -20,6 +20,8 @@ type State = {
   live: Record<string, string>;
   /** What each answer is thinking right now, while it streams. */
   thoughts: Record<string, string>;
+  /** A step the model is writing right now, per message (a long file takes a while to write). */
+  writing: Record<string, Writing | null>;
   settings: Settings | null;
   parts: Part[];
   busy: boolean;
@@ -48,6 +50,7 @@ export const useStore = create<State>(() => ({
   running: [],
   live: {},
   thoughts: {},
+  writing: {},
   settings: null,
   parts: [],
   busy: false,
@@ -146,7 +149,7 @@ type Event =
   | ({ type: "hello" } & Snapshot)
   | { type: "chat"; chat: Chat }
   | { type: "chat.deleted"; id: string }
-  | { type: "delta"; chatId: string; messageId: string; text: string; thinking?: string }
+  | { type: "delta"; chatId: string; messageId: string; text?: string; thinking?: string; writing?: Writing | null }
   | { type: "running"; running: string[] }
   | { type: "parts"; parts: Part[]; busy: boolean; guardianWanted: boolean }
   | { type: "settings"; settings: Settings }
@@ -175,7 +178,11 @@ function onEvent(e: Event) {
       set({ chats: get().chats.filter((c) => c.id !== e.id) });
       break;
     case "delta":
-      set({ live: { ...get().live, [e.messageId]: e.text }, ...(e.thinking ? { thoughts: { ...get().thoughts, [e.messageId]: e.thinking } } : {}) });
+      set({
+        ...(e.text !== undefined ? { live: { ...get().live, [e.messageId]: e.text } } : {}),
+        ...(e.thinking ? { thoughts: { ...get().thoughts, [e.messageId]: e.thinking } } : {}),
+        ...("writing" in e ? { writing: { ...get().writing, [e.messageId]: e.writing ?? null } } : {}),
+      });
       break;
     case "running":
       set({ running: e.running });
