@@ -2,7 +2,7 @@
 // repeat until the model answers.
 
 import crypto from "node:crypto";
-import { DEFAULTS, DEVICE, IS_MAC, MODELS, bus, load, saver, settings } from "./core.js";
+import { DEVICE, IS_MAC, MODELS, bus, load, saver, settings } from "./core.js";
 import { backends } from "./backends.js";
 import { classify, hardDeny } from "./guardian.js";
 import { complete, stream } from "./llm.js";
@@ -18,10 +18,15 @@ import { uploads } from "./uploads.js";
 const uid = () => crypto.randomUUID();
 // The brain runs one tool per step: stop as soon as its call closes.
 const STOPS = ["</tool_call>"];
-/** How much the brain may write per step, thinking included, with Think off and on. */
-// Room for a whole file or page in one answer or tool call: at 2048 a web page got cut off mid-file.
+/**
+ * How much the brain may write per step, thinking included, at each effort; never more than the
+ * context leaves after the prompt. Minico M2.1's card: Low and Medium stop thinking at about 6,000
+ * tokens (12,000 on code and hard math), High at about 14,000 (28,000). Each also needs room for a
+ * whole file or page in its answer or tool call (at 2048 a web page got cut off mid-file).
+ */
+const STEP_TOKENS = { low: 20480, medium: 20480, high: 28672 };
+/** A step that answers without thinking (see rush below). */
 const ANSWER_TOKENS = 8192;
-const THINK_TOKENS = 12288;
 const RUNAWAY = 100;
 const OPEN = ["pending", "checking", "approval", "running"];
 
@@ -287,14 +292,15 @@ export const agent = {
         bus.emit("delta", { chatId: chat.id, messageId: reply.id, writing: null });
         const thinkStart = Date.now();
         let thinkEnd = 0;
-        // The Think toggle: on, the brain reasons before it answers (Nanbeige has no effort levels).
-        const think = !rush && settings.reasoningEffort !== "instant";
+        // The effort slider: Low, Medium or High, how long the brain may think first. After a step
+        // that thought itself out of room, the next one answers without thinking.
+        const effort = settings.reasoningEffort;
+        const think = !rush;
         rush = false;
-        const maxTokens = Math.max(256, Math.min(think ? THINK_TOKENS : ANSWER_TOKENS, context - budget));
-        // Nanbeige's card: temperature 1.0 for agent and tool work, 0.6 for chat. Creativity moved
-        // off its default wins, and a model from Hugging Face always uses Creativity.
-        const temperature = backends.custom || settings.temperature !== DEFAULTS.temperature ? model.temperature() : tools.length ? 1.0 : 0.6;
-        const parts = stream({ url: model.url(), model: model.id, messages: wire, temperature, maxTokens, stop: STOPS, think, signal });
+        const maxTokens = Math.max(256, Math.min(think ? (STEP_TOKENS[effort] ?? STEP_TOKENS.medium) : ANSWER_TOKENS, context - budget));
+        // Creativity: 0.6 by default, what Minico M2.1's card recommends.
+        const temperature = model.temperature();
+        const parts = stream({ url: model.url(), model: model.id, messages: wire, temperature, maxTokens, stop: STOPS, effort, think, signal });
         // The context guard: the prompt is packed to fit, but a token count is only an estimate.
         // If it still didn't fit, go again with half the room (twice at most) instead of failing.
         let first;
@@ -378,7 +384,7 @@ export const agent = {
         }
         if (!call) {
           reply.content =
-            text || (inline.done ? "I couldn't come up with a reply. Try asking another way." : "I ran out of room while thinking. Try turning Think off, or ask a smaller question.");
+            text || (inline.done ? "I couldn't come up with a reply. Try asking another way." : "I ran out of room while thinking. Try a lower effort, or ask a smaller question.");
           break;
         }
         if (final) {

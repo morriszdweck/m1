@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "A private AI agent for macOS and Linux that runs Nanbeige4.3 3B locally, with a web UI.",
+  "description": "A private AI agent for macOS and Linux that runs Minico M2.1 locally, with a web UI.",
   "license": "SEE LICENSE IN LICENSE",
   "engines": {
     "node": ">=22"

@@ -472,18 +472,15 @@ export const activeTools = () => TOOLS.filter((t) => !t.available || t.available
 /** JSON the way a chat template's tojson writes it: ", " and ": " between items, as Python does. */
 export const pyJSON = (value) => JSON.stringify(value, null, 1).replace(/,\n\s*/g, ", ").replace(/\n\s*/g, "");
 
-/** One tool as a JSON line, the way Nanbeige's chat template lists tools (an OpenAI function, tojson). */
+/** One tool as a JSON line, the way Minico M2.1's chat template lists tools: the function's own keys, tojson. */
 export const signature = (t) =>
   pyJSON({
-    type: "function",
-    function: {
-      name: t.name,
-      description: t.desc,
-      parameters: {
-        type: "object",
-        properties: Object.fromEntries(t.params.map((x) => [x.name, { type: x.type, description: x.desc }])),
-        required: t.params.filter((x) => x.required !== false).map((x) => x.name),
-      },
+    name: t.name,
+    description: t.desc,
+    parameters: {
+      type: "object",
+      properties: Object.fromEntries(t.params.map((x) => [x.name, { type: x.type, description: x.desc }])),
+      required: t.params.filter((x) => x.required !== false).map((x) => x.name),
     },
   });
 

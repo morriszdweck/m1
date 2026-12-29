@@ -1,4 +1,4 @@
-// Finds a tool call in model output. Nanbeige writes calls the way its chat template teaches:
+// Finds a tool call in model output. Minico M2.1 writes calls the way its chat template teaches:
 //
 //   <tool_call>
 //   <function=shell>

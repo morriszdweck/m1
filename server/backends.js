@@ -19,8 +19,8 @@ export const PARTS = {
   },
   small: {
     title: "Brain",
-    detail: "Nanbeige4.3 3B. Thinks first when Think is on, writes and takes actions.",
-    size: "2.8 GB",
+    detail: "Minico M2.1 1.7B. Thinks as long as you ask, writes and takes actions.",
+    size: "1.9 GB",
     port: Number(process.env.M1_MODEL_PORT ?? 8280), // overridable so a test copy can run beside the real one
   },
   guardian: {
@@ -49,7 +49,7 @@ export const ORDER = ["engine", "small", "guardian", "dictation", "browser"];
 
 // Each model comes in several sizes (quants); settings pick which one is used.
 const GGUF = {
-  small: { repo: "Nanbeige/Nanbeige4.3-3B-GGUF", prefix: "Nanbeige4.3-3B-" },
+  small: { repo: "Mincofficial/Minico-M2.1-1.7B-GGUF", prefix: "Minico-M2.1-1.7B-" },
 };
 const quantOf = (id) =>
   QUANTS[id].find((q) => q.id === settings[`${id}Quant`]) ?? QUANTS[id].find((q) => q.note === "Recommended") ?? QUANTS[id][0];
@@ -57,24 +57,20 @@ const weightsFile = (id) => `${GGUF[id].prefix}${quantOf(id).id}.gguf`;
 const CUSTOM_FILE = "custom-model.json";
 
 /**
- * Nanbeige loops its 22 layers twice, so its KV cache is the size of a 44-layer model's: about
- * 5.9 GB for M1's 32K context in f16. Its Q4_K_M was trained (QAD + RL-QAT) with a q5_1 cache for
- * both halves (see its card), which takes about 2.2 GB. Keys and values stay one type: Metal's flash
- * attention has no kernel for a mixed pair and would run it on the processor. Prebuilt CUDA engines
- * don't compile a q5_1 kernel and would turn the whole cache into f16 on every token, so they keep
- * q8_0 (about 3.1 GB), which they do compile.
+ * Minico M2.1 (LFM3) has attention in only 12 of its 24 layers, and 5 of those look back just 256
+ * tokens, so its KV cache is small: about 7.6 KB a token at q8_0, some 300 MB for the whole 40K
+ * context. q8_0 for keys and values, which every llama.cpp backend has a flash-attention kernel for
+ * (Metal needs both halves the same type, and prebuilt CUDA engines lack q5_1).
  */
-const kvCache = (flavor) => {
-  const type = flavor === "cuda" ? "q8_0" : "q5_1";
-  return ["-ctk", type, "-ctv", type];
-};
+const kvCache = () => ["-ctk", "q8_0", "-ctv", "q8_0"];
 
 /**
  * M1 used to run K2 Horizon 3.7B and Ternary Bonsai, builds 29-35 ran SenseNova Loop 9B on 16 GB
- * computers, and builds 16-38 ran Spark X2.6 4B. Deletes their weights (and Loop's engine) and says
- * whether there were any. Other files in the models folder, such as someone's own GGUF, stay.
+ * computers, builds 16-38 ran Spark X2.6 4B and builds 39-42 Nanbeige4.3 3B. Deletes their weights
+ * (and Loop's engine) and says whether there were any. Other files in the models folder, such as
+ * someone's own GGUF, stay.
  */
-const OLD_BRAINS = ["K2-Horizon-", "Ternary-Bonsai-", "SenseNova-Loop-", "Spark-X2.6-4B-"];
+const OLD_BRAINS = ["K2-Horizon-", "Ternary-Bonsai-", "SenseNova-Loop-", "Spark-X2.6-4B-", "Nanbeige4.3-3B-"];
 function dropOldBrain() {
   let found = false;
   fs.rmSync(path.join(DATA, "engine-loop"), { recursive: true, force: true });
@@ -482,7 +478,7 @@ class Backends {
     return this.snapshot().find((p) => p.id === "small");
   }
 
-  /** Goes back to the built-in Nanbeige4.3 3B and deletes the custom download. */
+  /** Goes back to the built-in Minico M2.1 and deletes the custom download. */
   clearCustomModel() {
     if (this.busy) throw modelError("Wait for the current download to finish, then switch back.", 409);
     if (!this.custom) return this.snapshot().find((p) => p.id === "small");
@@ -502,10 +498,16 @@ class Backends {
     return !this.custom || this.custom.meta?.thinking !== false;
   }
 
-  /** Tokens the model can hold at once, for sizing an answer. */
+  /**
+   * Tokens the model can hold at once, for sizing an answer. Minico M2.1 gets 40K, as its card
+   * says for High (it can think to about 28,000 tokens on code and hard math); its cache is small.
+   */
   contextTokens(id) {
-    const n = id === "small" && this.custom?.meta?.contextLength;
-    return n ? Math.min(32768, Math.max(512, n)) : 32768;
+    if (id === "small" && this.custom) {
+      const n = this.custom.meta?.contextLength;
+      return n ? Math.min(32768, Math.max(512, n)) : 32768;
+    }
+    return 40960;
   }
 
   // ---- Install ----
@@ -893,14 +895,14 @@ class Backends {
         const args = ["--host", "127.0.0.1", "--port", port, "-c", String(context), "-np", "1", "-ngl", "99", "--reasoning-format", "none"];
         if (custom?.meta?.hasTemplate !== false) args.push("--jinja");
         if (this.cpuOnly) args.push("--device", "none");
-        if (!custom) args.push("-fa", "on", ...kvCache(this.cpuOnly ? "cpu" : this.engineFlavor()));
+        if (!custom) args.push("-fa", "on", ...kvCache());
         // llama-server keeps the prompts it sets aside (another chat's, a title request's) in RAM so
         // it can pick them up again, up to 8 GB by default. Smaller computers keep less: 2 GB still
-        // holds a whole chat at the brain's q5_1 cache (about 69 KB a token).
+        // holds several whole chats at the brain's small cache.
         const ramGB = os.totalmem() / 2 ** 30;
         if (ramGB < 12) args.push("--cache-ram", "2048");
         else if (ramGB < 24) args.push("--cache-ram", "4096");
-        args.push("-m", custom ? customPath(variant.file) : weights("small"), "--alias", "Nanbeige4.3-3B");
+        args.push("-m", custom ? customPath(variant.file) : weights("small"), "--alias", "Minico-M2.1-1.7B");
         return { cmd: server, args };
       }
       case "guardian": {

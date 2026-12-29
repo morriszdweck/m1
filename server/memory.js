@@ -369,7 +369,7 @@ export const memory = {
     const out = await complete({
       url: settings.smallURL,
       model: MODELS.small.id,
-      temperature: 1.0,
+      temperature: 0.7, // above the brain's 0.6 for variety; at 1.0 it dropped the "title | request" format
       maxTokens: 1000,
       signal,
       messages: [

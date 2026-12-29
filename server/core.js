@@ -96,10 +96,10 @@ export const DEFAULTS = {
   contextBudget: 12000,
   contextV: 2,
   toolOutputLimit: 1200,
-  temperature: 1.0,
-  reasoningEffort: "medium", // the Think toggle: instant is off, medium is on (a "high" saved for Spark counts as on)
-  smallQuant: "Q4_K_M",
-  brainV: 3,
+  temperature: 0.6, // what Minico M2.1's card recommends
+  reasoningEffort: "medium", // low | medium | high: how long the brain may think (its template's own levels)
+  smallQuant: "Q8_0",
+  brainV: 4,
   smallURL: "http://127.0.0.1:8280/v1",
   guardianURL: "http://127.0.0.1:8776",
   browserURL: "http://127.0.0.1:8777",
@@ -109,9 +109,9 @@ const URL_KEYS = new Set(["smallURL", "guardianURL", "browserURL"]);
 /** Download sizes offered for each model, smallest first. Sizes are bytes on Hugging Face. */
 export const QUANTS = {
   small: [
-    { id: "Q4_K_M", label: "Balanced", bytes: 2.79e9, note: "Recommended" },
-    { id: "Q6_K", label: "Better", bytes: 3.72e9 },
-    { id: "Q8_0", label: "Best", bytes: 4.43e9, note: "Highest precision" },
+    { id: "Q4_K_M", label: "Smaller", bytes: 1099628736 },
+    { id: "Q6_K", label: "Balanced", bytes: 1427639232 },
+    { id: "Q8_0", label: "Best", bytes: 1846239424, note: "Recommended" },
   ],
 };
 
@@ -120,7 +120,7 @@ const CHOICES = {
   personality: Object.keys(PERSONALITIES),
   approvalMode: ["askAlways", "approveForMe", "fullAuto"],
   theme: ["system", "light", "dark"],
-  reasoningEffort: ["instant", "medium", "high"],
+  reasoningEffort: ["low", "medium", "high"],
 };
 
 const saved = load("settings.json", {});
@@ -139,11 +139,16 @@ if (!saved.contextV) {
   if (saved.contextBudget === 6000) delete saved.contextBudget;
   saved.contextV = 2;
 }
-// Build 39 moved the brain from Spark X2.6 4B to Nanbeige4.3 3B. Everyone starts on its default
-// size, Q4_K_M; only a size someone picked on purpose, Q8_0 (Best), stays.
-if (!saved.brainV) {
-  if (saved.smallQuant !== "Q8_0") delete saved.smallQuant;
-  saved.brainV = 3;
+// Build 43 moved the brain to Minico M2.1 1.7B (builds 39-42 ran Nanbeige4.3 3B, earlier ones Spark
+// X2.6 4B). Everyone starts on its default size, Q8_0. The Think toggle's off ("instant") becomes Low,
+// since M2.1 always thinks a little. Temperature 1.0 was the old default, and settings.json keeps
+// every key, so it goes too and the brain runs at its own 0.6; someone running their own model from
+// Hugging Face keeps theirs.
+if (!(saved.brainV >= 4)) {
+  delete saved.smallQuant;
+  if (saved.reasoningEffort === "instant") saved.reasoningEffort = "low";
+  if (saved.temperature === 1 && !load("custom-model.json", null)) delete saved.temperature;
+  saved.brainV = 4;
 }
 // Drop saved choices that no longer exist (e.g. an old brain's size or effort level) and retired keys.
 for (const [key, allowed] of Object.entries(CHOICES)) if (key in saved && !allowed.includes(saved[key])) delete saved[key];
@@ -173,7 +178,7 @@ export function isLocal(url) {
 }
 
 export const MODELS = {
-  small: { id: "Nanbeige4.3-3B", label: "Nanbeige4.3 3B", url: () => settings.smallURL, temperature: () => settings.temperature },
+  small: { id: "Minico-M2.1-1.7B", label: "Minico M2.1 1.7B", url: () => settings.smallURL, temperature: () => settings.temperature },
 };
 
 // ---- Event bus (server -> every open tab) ----

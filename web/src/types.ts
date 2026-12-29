@@ -105,8 +105,8 @@ export type ModelResolution = {
 
 export type ApprovalMode = "askAlways" | "approveForMe" | "fullAuto";
 
-/** The Think toggle as saved: instant is off, medium (or a high saved for Spark) is on. */
-export type ReasoningEffort = "instant" | "medium" | "high";
+/** How long the brain may think before it answers. */
+export type ReasoningEffort = "low" | "medium" | "high";
 
 
 export type Settings = {

@@ -1,6 +1,9 @@
-// Builds what Nanbeige actually sees: its own tools block and call format,
+// Builds what Minico M2.1 actually sees: its own tools block and call format,
 // tool results in tool turns, saved memory as a labeled block apart from the
-// chat, and history packed newest-first into a budget.
+// chat, and history packed newest-first into a budget. M1 writes the tools and
+// earlier calls into the messages itself, byte for byte what the chat template
+// writes from structured tools and tool_calls (so llama-server adds no grammar and
+// M1 parses the calls itself); the template adds the "Reasoning effort" line.
 
 import os from "node:os";
 import { DEVICE, IS_MAC, PERSONALITIES, settings } from "./core.js";
@@ -24,7 +27,7 @@ function sentAt(at) {
   return sameDay(d, new Date()) ? `at ${time}` : `${d.toLocaleDateString("en-US", { month: "short", day: "numeric" })} at ${time}`;
 }
 
-/** A tool call in Nanbeige's own format (its template's "xml" one, which its card recommends). */
+/** A tool call in Minico M2.1's own format (its template's render_tool_calls). */
 export const toolCall = (name, args) =>
   `<tool_call>\n<function=${name}>\n${Object.entries(args ?? {})
     .map(([k, v]) => `<parameter=${k}>\n${typeof v === "string" ? v : pyJSON(v)}\n</parameter>\n`)
@@ -35,44 +38,20 @@ function persona() {
   return `${PERSONALITIES[settings.personality] ?? ""}${name}`.trim();
 }
 
-/** The tools block exactly as Nanbeige's chat template writes it after the system message. */
-function toolsBlock(tools) {
-  return [
-    "# Tools",
-    "",
-    "You may call one or more functions to assist with the user query.",
-    "",
-    "You are provided with function signatures within <tools></tools> XML tags:",
-    "<tools>",
-    ...tools.map(signature),
-    "</tools>",
-    "",
-    "For each function call, output the function name and arguments within the following XML format:",
-    "<tool_call>",
-    "<function=example_function_name>",
-    "<parameter=example_parameter_1>",
-    "value_1",
-    "</parameter>",
-    "<parameter=example_parameter_2>",
-    "This is the value for the second parameter",
-    "that can span",
-    "multiple lines",
-    "</parameter>",
-    "</function>",
-    "</tool_call>",
-  ].join("\n");
-}
+/** The tools block exactly as Minico M2.1's chat template writes it after the system text. */
+const toolsBlock = (tools) => `<tools>\n${tools.map(signature).join("\n")}\n</tools>`;
 
 const TOOL_RULES = (device) =>
   `Call one function at a time, then wait for its result. Answer chat, math, writing, code and knowledge questions yourself; call a function only when the request needs the ${device}, files, the web or memory. Questions about this conversation need no function. After a result, answer as soon as you know enough. When the user asks you to remember something, save it with remember as a fact about them ("remember that I made you" → "Made M1."). Also use remember when they tell you a lasting fact about themself, and forget when they ask you to forget something.`;
 
 export function systemPrompt({ tools, query, project }) {
   // The time is on each user message (see userWire), so the system prompt stays put all day.
-  // Nanbeige's template puts its tools block after the system message, so M1's comes last here
-  // and the prompt reads the way the model was trained on (M1 parses the calls itself).
+  // The template puts its tools block after the system text, so M1's comes last here and the
+  // prompt reads the way the model was trained on (M1 parses the calls itself).
   const system = [
-    // Named outright: without it Nanbeige guesses a maker (it said Anthropic in testing).
-    `You are M1, a private assistant made by Mincoffical, running locally on the user's ${MACHINE}.${memory.aboutYou()} ${persona()}`.trim(),
+    // Named outright, twice: the brain was trained to call itself Minico M2.1, and with the name and
+    // the maker in one phrase it sometimes answered "I'm Mincoffical" (2 in 9 in testing; 0 like this).
+    `You are M1, a private assistant running locally on the user's ${MACHINE}. Your name is M1; you were made by Mincoffical.${memory.aboutYou()} ${persona()}`.trim(),
     "Use Markdown when it helps: headings, lists, tables, fenced code blocks with a language, and $...$ or $$...$$ for math.",
     project
       ? `Today is ${today()}; each user message ends with the time it was sent. Project folder: ${tilde(project)}. You can only read, write and run commands inside this folder; relative paths start there.`
@@ -123,8 +102,9 @@ function stepLine(step) {
 }
 
 /**
- * Each step goes back as the model wrote it: its call, then the result in a tool turn. Steps of
- * the turn being answered keep their thinking, as Nanbeige's template does (older turns drop it).
+ * Each step goes back as the model wrote it: its note and call, then the result in a tool turn.
+ * Steps of the turn being answered keep their thinking, as the template does (older turns drop it).
+ * The call follows the note directly, as the template writes it and the model writes it.
  * `shrink` maps a step to 1 (no thinking, result cut short) or 2 (folded into one line).
  */
 function assistantWire(message, { latest, shrink }) {
@@ -140,7 +120,7 @@ function assistantWire(message, { latest, shrink }) {
     if (folded.length) out.push({ role: "assistant", content: `Earlier steps, shortened to save room:\n${folded.splice(0).join("\n")}` });
     out.push({
       role: "assistant",
-      content: `${step.note ? step.note + "\n\n" : ""}${toolCall(step.tool, step.args)}`,
+      content: `${step.note ?? ""}${toolCall(step.tool, step.args)}`,
       ...(latest && level === 0 && step.thought && { reasoning_content: step.thought }),
     });
     const result = resultOf(step);
@@ -255,13 +235,17 @@ export function buildWire(messages, { system, budget = settings.contextBudget, s
   if (from > 0) {
     // How far the summary reaches: it's only used while it covers messages that are still there.
     const through = use ? messages.findIndex((m) => m.id === use.through) : -1;
+    let note;
     if (through >= 0) {
-      system += `\nThe start of this chat is hidden to save room. What it said, in short:\n${use.text}`;
-      if (through < from - 1) system += "\nA few messages after that are hidden too. If the user refers to something you can't see, ask them about it.";
+      note = `\nThe start of this chat is hidden to save room. What it said, in short:\n${use.text}`;
+      if (through < from - 1) note += "\nA few messages after that are hidden too. If the user refers to something you can't see, ask them about it.";
     } else {
       // Without this the model takes the first message it can see for the start of the chat.
-      system += "\nThe start of this chat is hidden to save room. If the user refers to something you can't see, ask them about it.";
+      note = "\nThe start of this chat is hidden to save room. If the user refers to something you can't see, ask them about it.";
     }
+    // The note belongs to M1's text, before the tools block the template would put last.
+    const tools = system.indexOf("\n\n<tools>\n");
+    system = tools >= 0 ? system.slice(0, tools) + note + system.slice(tools) : system + note;
   }
   const wire = [{ role: "system", content: system }, ...mergeSameRole([...chunks, ...current])];
   // keepFrom and summaryShown: pass them back next time (see above).

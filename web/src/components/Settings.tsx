@@ -665,11 +665,7 @@ function Advanced({ settings }: { settings: SettingsType }) {
       </Row>
       <Row
         title="Creativity"
-        detail={
-          settings.temperature === 1
-            ? "Temperature 1.00, the default: M1 uses what the brain is tuned for (1.0 while using tools, 0.6 for plain chat)."
-            : `Temperature ${settings.temperature.toFixed(2)} for every answer. 1.00 goes back to what the brain is tuned for.`
-        }
+        detail={`Temperature ${settings.temperature.toFixed(2)}. 0.60 is what the brain is tuned for.`}
       >
         <input type="range" min={0} max={1.5} step={0.05} value={settings.temperature} onChange={(e) => patch({ temperature: Number(e.target.value) })} />
       </Row>

@@ -1,6 +1,6 @@
 // The brain thinks inside <think> … </think> before it answers. Its chat template already
-// opens <think>, so the reply usually starts mid-thought and only the close tag shows.
-// With Think off the template closes it instead, and the reply is all answer.
+// opens <think>, so the reply starts mid-thought (llama-server may repeat the open tag). When M1
+// closes the thought itself (quick jobs, see llm.js) the reply is all answer.
 
 const OPEN_ANY = /^\s*(?:<think>\s*)+/;
 const CLOSE_ANY = /<\/think>/;
