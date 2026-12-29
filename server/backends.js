@@ -57,9 +57,9 @@ const weightsFile = (id) => `${GGUF[id].prefix}${quantOf(id).id}.gguf`;
 const CUSTOM_FILE = "custom-model.json";
 
 /**
- * Minico M2.1 (LFM3) has attention in only 12 of its 24 layers, and 5 of those look back just 256
- * tokens, so its KV cache is small: about 7.6 KB a token at q8_0, some 300 MB for the whole 40K
- * context. q8_0 for keys and values, which every llama.cpp backend has a flash-attention kernel for
+ * Minico M2.1 (LFM3) has attention in only 11 of its 24 layers, and 5 of those look back just 256
+ * tokens, so its KV cache is small: about 6.5 KB a token at q8_0 for the 6 full-length layers, some
+ * 270 MB for the whole 40K context. q8_0 for keys and values, which every llama.cpp backend has a flash-attention kernel for
  * (Metal needs both halves the same type, and prebuilt CUDA engines lack q5_1).
  */
 const kvCache = () => ["-ctk", "q8_0", "-ctv", "q8_0"];

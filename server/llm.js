@@ -57,7 +57,7 @@ async function* events(res) {
  */
 export async function* stream({ url, model, messages, temperature = 0.6, maxTokens = 1024, stop, effort = "medium", think = true, signal }) {
   if (!isLocal(url)) throw new Error("Refusing a model address that isn't on this computer.");
-  if (!think && !backends.custom) return yield* answerNow({ url, messages, temperature, maxTokens, stop, signal });
+  if (!think && !backends.custom) return yield* answerNow({ url, messages, temperature, maxTokens, stop, effort, signal });
   // A model from Hugging Face gets the usual switches; most templates read one or the other.
   const kwargs = backends.custom ? (think ? { enable_thinking: true, reasoning_effort: effort } : { enable_thinking: false }) : { reasoning_effort: effort };
   const res = await post(
@@ -91,9 +91,10 @@ export async function* stream({ url, model, messages, temperature = 0.6, maxToke
  * closes the thought itself (<think></think>, the way the template writes earlier turns), and asks
  * for the rest as a plain completion. The reply is all answer.
  */
-async function* answerNow({ url, messages, temperature, maxTokens, stop, signal }) {
+async function* answerNow({ url, messages, temperature, maxTokens, stop, effort, signal }) {
   const root = url.replace(/\/v1\/?$/, "");
-  const rendered = await (await post(`${root}/apply-template`, { messages, chat_template_kwargs: { reasoning_effort: "low" } }, signal)).json();
+  // The same effort line as the steps before it, so a retry reuses the model's cache of the prompt.
+  const rendered = await (await post(`${root}/apply-template`, { messages, chat_template_kwargs: { reasoning_effort: effort } }, signal)).json();
   if (typeof rendered.prompt !== "string") throw new Error("The model didn't return its prompt.");
   const prompt = rendered.prompt.replace(/<think>\s*$/, "<think></think>");
   const res = await post(
